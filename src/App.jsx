@@ -201,7 +201,14 @@ export default function FinanzasApp() {
   };
 
   const addAccount = (a) => { const n = [...accounts, { ...a, id: "acc_" + Date.now() }]; setAccounts(n); persist("accounts", n); };
+  // Borrar una cuenta NO borra sus movimientos (quedan "huérfanos", con un
+  // accountId que ya no existe); esto permite recuperarlos reasignándolos a
+  // una cuenta existente en vez de perderlos.
   const deleteAccount = (id) => { const n = accounts.filter((a) => a.id !== id); setAccounts(n); persist("accounts", n); };
+  const reassignMovementsAccount = (oldAccountId, newAccountId) => {
+    const n = movements.map((m) => m.accountId === oldAccountId ? { ...m, accountId: newAccountId } : m);
+    setMovements(n); persistMovements(n);
+  };
   const addMovement = (m) => { const n = [...movements, { ...m, id: "mov_" + Date.now() }]; setMovements(n); persistMovements(n); };
   const deleteMovement = (id) => {
     const n = movements.filter((m) => m.id !== id);
@@ -352,7 +359,7 @@ export default function FinanzasApp() {
         {error && <div style={{ background: "#B1645B", color: "#fff", padding: 10, borderRadius: 8, marginBottom: 16, fontSize: 13, display: "flex", justifyContent: "space-between" }}>{error}<button onClick={() => setError(null)} style={{ background: "none", border: "none", color: "#fff" }}><X size={14} /></button></div>}
         {tab === "presupuesto" && <PresupuestoView budgetCategories={budgetCategories} movements={movements} compromisos={compromisos} accounts={accounts} periodo={periodo} ciclo={ciclo} onUpdateBudget={updateSubcategoryBudget} onAddSubcategory={addSubcategory} onDeleteSubcategory={deleteSubcategory} onAddCategory={addCategory} onDeleteCategory={deleteCategory} onDelete={deleteMovement} onEdit={setEditingMov} />}
         {tab === "apartados" && <ApartadosView key={ciclo.pago} accounts={accounts} movements={movements} budgetCategories={budgetCategories} incomeTemplate={incomeTemplate} asignaciones={asignaciones} compromisos={compromisos} ciclo={ciclo} semanasApartado={semanasApartado} apartadoRango={apartadoRango} onSaveApartadoRango={(start, end) => saveApartadoRango(ciclo.pago, start, end)} onAddIncome={addIncomeTemplate} onUpdateIncome={updateIncomeTemplate} onDeleteIncome={deleteIncomeTemplate} onAddAsignacion={addAsignacion} onDeleteAsignacion={deleteAsignacion} onAddCompromiso={addCompromiso} onDeleteCompromiso={deleteCompromiso} onTogglePaidCompromiso={toggleCompromisoPaid} />}
-        {tab === "cuentas" && <CuentasView accounts={accounts} movements={movements} budgetCategories={budgetCategories} ciclo={ciclo} semanasGasto={semanasGasto} onAddAccount={() => setShowAddAcc(true)} onDeleteAccount={deleteAccount} />}
+        {tab === "cuentas" && <CuentasView accounts={accounts} movements={movements} budgetCategories={budgetCategories} ciclo={ciclo} semanasGasto={semanasGasto} onAddAccount={() => setShowAddAcc(true)} onDeleteAccount={deleteAccount} onReassignAccount={reassignMovementsAccount} />}
       </div>
 
       {accounts.length > 0 && <button onClick={() => setShowAddMov(true)} style={{ position: "fixed", bottom: 24, right: 24, width: 56, height: 56, borderRadius: "50%", background: "#D87554", color: "#fff", border: "none", boxShadow: "0 4px 14px rgba(0,0,0,0.25)", display: "flex", alignItems: "center", justifyContent: "center" }}><Plus size={26} /></button>}
@@ -898,14 +905,46 @@ function AccCard({ acc, movements, ciclo, budgetCategories, balanceFor, onDelete
   );
 }
 
-function CuentasView({ accounts, movements, budgetCategories, ciclo, semanasGasto, onAddAccount, onDeleteAccount }) {
+function OrphanAccountBlock({ orphanId, movements, accounts, onReassign }) {
+  const movs = movements.filter((m) => m.accountId === orphanId);
+  const [target, setTarget] = useState(accounts[0]?.id || "");
+  const totalGasto = movs.filter((m) => m.kind === "gasto").reduce((s, m) => s + Number(m.amount), 0);
+  const totalIngreso = movs.filter((m) => m.kind === "ingreso").reduce((s, m) => s + Number(m.amount), 0);
+  return (
+    <div style={{ background: "#FEF3CD", border: "1px solid #F0D080", borderRadius: 12, padding: 12, marginBottom: 10 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: "#7A6020", marginBottom: 4 }}>⚠️ Cuenta eliminada — {movs.length} movimiento{movs.length === 1 ? "" : "s"} sin cuenta</div>
+      <div style={{ fontSize: 11, color: "#7A6020", marginBottom: 8 }}>Gastos: {fmt(totalGasto)} · Ingresos: {fmt(totalIngreso)}</div>
+      {accounts.length === 0 ? (
+        <div style={{ fontSize: 12, color: "#7A6020" }}>Agrega una cuenta primero (ej. recrea "Citibanamex") para poder reasignarlos.</div>
+      ) : (
+        <div style={{ display: "flex", gap: 8 }}>
+          <select value={target} onChange={(e) => setTarget(e.target.value)} style={{ ...iS, marginBottom: 0, flex: 1 }}>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.type})</option>)}
+          </select>
+          <button onClick={() => onReassign(orphanId, target)} style={{ padding: "10px 14px", borderRadius: 10, border: "none", background: "#1C2541", color: "#fff", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>Reasignar</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CuentasView({ accounts, movements, budgetCategories, ciclo, semanasGasto, onAddAccount, onDeleteAccount, onReassignAccount }) {
   const balanceFor = (acc) => {
     const movs = movements.filter((m) => m.accountId === acc.id && m.date >= ciclo.inicio && m.date <= ciclo.finGasto);
     return movs.filter((m) => m.kind === "ingreso").reduce((s, m) => s + Number(m.amount), 0) - movs.filter((m) => m.kind === "gasto").reduce((s, m) => s + Number(m.amount), 0);
   };
 
+  // Movimientos cuya cuenta ya no existe (se borró la cuenta, pero sus
+  // movimientos se conservan) — se pueden recuperar reasignándolos.
+  const orphanAccountIds = [...new Set(movements.filter((m) => m.accountId && !accounts.some((a) => a.id === m.accountId)).map((m) => m.accountId))];
+
   return (
     <div>
+      {orphanAccountIds.length > 0 && (
+        <div style={{ marginBottom: 16 }}>
+          {orphanAccountIds.map((id) => <OrphanAccountBlock key={id} orphanId={id} movements={movements} accounts={accounts} onReassign={onReassignAccount} />)}
+        </div>
+      )}
       {/* Configuración del ciclo */}
       <div style={{ background: "#fff", border: "1px solid #E5DFD0", borderRadius: 14, padding: 16, marginBottom: 16 }}>
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Ciclo activo · {ciclo.label}</div>
