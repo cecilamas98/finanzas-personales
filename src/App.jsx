@@ -267,8 +267,12 @@ export default function FinanzasApp() {
       setCompromisos(nComp); persist("compromisos", nComp);
     }
   };
-  const updateSubcategoryBudget = (catId, subId, monthKey, b) => { const n = budgetCategories.map((c) => c.id === catId ? { ...c, subcategories: c.subcategories.map((s) => s.id === subId ? { ...s, budgetOverrides: { ...(s.budgetOverrides || {}), [monthKey]: b } } : s) } : c); setBudgetCategories(n); persist("budgetCategories", n); };
-  const addSubcategory = (catId, name, budget) => { const n = budgetCategories.map((c) => c.id === catId ? { ...c, subcategories: [...c.subcategories, { id: "sub_" + Date.now(), name, budget }] } : c); setBudgetCategories(n); persist("budgetCategories", n); };
+  // Editar el presupuesto del ciclo ACTIVO (el que está corriendo) actualiza
+  // también la "plantilla" (sub.budget): así los meses futuros que todavía
+  // no se han visto heredan el nuevo monto. Editar un mes pasado o futuro ya
+  // visitado solo corrige ese mes puntual, sin tocar la plantilla.
+  const updateSubcategoryBudget = (catId, subId, monthKey, b, esCicloActivo) => { const n = budgetCategories.map((c) => c.id === catId ? { ...c, subcategories: c.subcategories.map((s) => s.id === subId ? { ...s, budget: esCicloActivo ? b : s.budget, budgetOverrides: { ...(s.budgetOverrides || {}), [monthKey]: b } } : s) } : c); setBudgetCategories(n); persist("budgetCategories", n); };
+  const addSubcategory = (catId, name, budget) => { const n = budgetCategories.map((c) => c.id === catId ? { ...c, subcategories: [...c.subcategories, { id: "sub_" + Date.now(), name, budget, budgetOverrides: { [currentMonthKey]: budget } }] } : c); setBudgetCategories(n); persist("budgetCategories", n); };
   const deleteSubcategory = (catId, subId) => {
     const enUso = movements.filter((m) => m.subcategoryId === subId).length;
     const enCompromiso = compromisos.filter((c) => c.subcategoryId === subId && !c.paid).length;
@@ -307,6 +311,30 @@ export default function FinanzasApp() {
   // mano por ciclo; mientras no lo haya configurado usamos un default.
   const apartadoRango = useMemo(() => apartadoRangos[ciclo.pago] || defaultApartadoRange(ciclo), [apartadoRangos, ciclo]);
   const semanasApartado = useMemo(() => getWeekRanges(apartadoRango.start, apartadoRango.end), [apartadoRango]);
+  const esCicloActivo = monthOffset === 0;
+  // monthKey del ciclo que está corriendo HOY, sin importar qué mes se esté
+  // navegando — se usa para "congelar" el presupuesto de cada mes en cuanto
+  // empieza a correr, para que un cambio posterior a la plantilla no lo
+  // mueva con efecto retroactivo.
+  const currentMonthKey = useMemo(() => getCicloFromCycleMonth(cicloMesBase.year, cicloMesBase.month).pago.slice(0, 7), [cicloMesBase]);
+
+  // La primera vez que corre cada mes, congela el presupuesto vigente de
+  // cada subcategoría como su propio valor de ese mes (budgetOverrides),
+  // para que si luego se cambia la plantilla desde un mes futuro, este mes
+  // ya cerrado no se vea afectado.
+  useEffect(() => {
+    if (!loaded || budgetCategories.length === 0) return;
+    let changed = false;
+    const n = budgetCategories.map((c) => ({
+      ...c,
+      subcategories: c.subcategories.map((s) => {
+        if (s.budgetOverrides?.[currentMonthKey] !== undefined) return s;
+        changed = true;
+        return { ...s, budgetOverrides: { ...(s.budgetOverrides || {}), [currentMonthKey]: Number(s.budget ?? 0) } };
+      }),
+    }));
+    if (changed) { setBudgetCategories(n); persist("budgetCategories", n); }
+  }, [currentMonthKey, loaded, budgetCategories]);
 
 
   if (!loaded) return <div style={{ minHeight: "100vh", background: "#F7F4EC", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "system-ui", color: "#1C2541" }}>Cargando…</div>;
@@ -357,7 +385,7 @@ export default function FinanzasApp() {
 
       <div style={{ maxWidth: 720, margin: "0 auto", padding: "20px 20px 100px" }}>
         {error && <div style={{ background: "#B1645B", color: "#fff", padding: 10, borderRadius: 8, marginBottom: 16, fontSize: 13, display: "flex", justifyContent: "space-between" }}>{error}<button onClick={() => setError(null)} style={{ background: "none", border: "none", color: "#fff" }}><X size={14} /></button></div>}
-        {tab === "presupuesto" && <PresupuestoView budgetCategories={budgetCategories} movements={movements} compromisos={compromisos} accounts={accounts} periodo={periodo} ciclo={ciclo} onUpdateBudget={updateSubcategoryBudget} onAddSubcategory={addSubcategory} onDeleteSubcategory={deleteSubcategory} onAddCategory={addCategory} onDeleteCategory={deleteCategory} onDelete={deleteMovement} onEdit={setEditingMov} />}
+        {tab === "presupuesto" && <PresupuestoView budgetCategories={budgetCategories} movements={movements} compromisos={compromisos} accounts={accounts} periodo={periodo} ciclo={ciclo} esCicloActivo={esCicloActivo} onUpdateBudget={updateSubcategoryBudget} onAddSubcategory={addSubcategory} onDeleteSubcategory={deleteSubcategory} onAddCategory={addCategory} onDeleteCategory={deleteCategory} onDelete={deleteMovement} onEdit={setEditingMov} />}
         {tab === "apartados" && <ApartadosView key={ciclo.pago} accounts={accounts} movements={movements} budgetCategories={budgetCategories} incomeTemplate={incomeTemplate} asignaciones={asignaciones} compromisos={compromisos} ciclo={ciclo} semanasApartado={semanasApartado} apartadoRango={apartadoRango} onSaveApartadoRango={(start, end) => saveApartadoRango(ciclo.pago, start, end)} onAddIncome={addIncomeTemplate} onUpdateIncome={updateIncomeTemplate} onDeleteIncome={deleteIncomeTemplate} onAddAsignacion={addAsignacion} onDeleteAsignacion={deleteAsignacion} onAddCompromiso={addCompromiso} onDeleteCompromiso={deleteCompromiso} onTogglePaidCompromiso={toggleCompromisoPaid} />}
         {tab === "cuentas" && <CuentasView accounts={accounts} movements={movements} budgetCategories={budgetCategories} ciclo={ciclo} semanasGasto={semanasGasto} onAddAccount={() => setShowAddAcc(true)} onDeleteAccount={deleteAccount} onReassignAccount={reassignMovementsAccount} />}
       </div>
@@ -370,7 +398,7 @@ export default function FinanzasApp() {
   );
 }
 
-function PresupuestoView({ budgetCategories, movements, compromisos, accounts, periodo, ciclo, onUpdateBudget, onAddSubcategory, onDeleteSubcategory, onAddCategory, onDeleteCategory, onDelete, onEdit }) {
+function PresupuestoView({ budgetCategories, movements, compromisos, accounts, periodo, ciclo, esCicloActivo, onUpdateBudget, onAddSubcategory, onDeleteSubcategory, onAddCategory, onDeleteCategory, onDelete, onEdit }) {
   const [openCat, setOpenCat] = useState(null);
   const [openSub, setOpenSub] = useState(null);
   const [editingSub, setEditingSub] = useState(null);
@@ -503,10 +531,10 @@ function PresupuestoView({ budgetCategories, movements, compromisos, accounts, p
                           {editingSub === sub.id && (
                             <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 10 }}>
                               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                                <input key={sub.id + monthKey} type="number" defaultValue={subBudget} onBlur={(e) => onUpdateBudget(cat.id, sub.id, monthKey, Number(e.target.value || 0))} style={{ flex: 1, padding: "8px 10px", borderRadius: 8, border: "1px solid #E5DFD0", fontSize: 13 }} />
+                                <input key={sub.id + monthKey} type="number" defaultValue={subBudget} onBlur={(e) => onUpdateBudget(cat.id, sub.id, monthKey, Number(e.target.value || 0), esCicloActivo)} style={{ flex: 1, padding: "8px 10px", borderRadius: 8, border: "1px solid #E5DFD0", fontSize: 13 }} />
                                 <button onClick={() => { onDeleteSubcategory(cat.id, sub.id); setEditingSub(null); }} style={{ background: "none", border: "none", color: "#B1645B" }}><Trash2 size={14} /></button>
                               </div>
-                              <div style={{ fontSize: 10, color: "#A39E8F" }}>Solo aplica a {ciclo.label}</div>
+                              <div style={{ fontSize: 10, color: "#A39E8F" }}>{esCicloActivo ? "Se queda igual de aquí en adelante (como plantilla), sin afectar meses ya pasados" : `Solo aplica a ${ciclo.label}`}</div>
                             </div>
                           )}
                         </div>
